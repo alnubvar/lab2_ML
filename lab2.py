@@ -1,371 +1,320 @@
-# lab1_eda_fixed.py
-"""
-Полный исправленный скрипт для лабораторной работы 1 (EDA) по датасету Pumpkin_Seeds_Dataset.xlsx.
-
-Функции:
-- Загрузка данных и создание целевой переменной
-- Задача 1: нормированные гистограммы по всем числовым признакам
-- Задача 2: детекция многомодальности + гистограммы + violin-plot
-- Задача 3: проверка дискретной компоненты (узкие гистограммы)
-- Задача 4: расширенные графики + несколько видов матриц корреляций
-- Дополнительно: point-biserial корреляция (если scipy), взаимная информация (если sklearn)
-- Генерация краткого отчета EDA_report.md
-
-Сохранение графиков в папки: EDA_graphs/Задача1 ... Задача4
-"""
 import os
-import sys
+import warnings
+warnings.filterwarnings("ignore")
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-from textwrap import dedent
 
-sns.set(style="whitegrid")
-plt.rcParams['figure.dpi'] = 150
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.preprocessing import StandardScaler, LabelEncoder
+from sklearn.metrics import confusion_matrix, accuracy_score
+from sklearn.model_selection import train_test_split
 
-DATA_FILE = "Pumpkin_Seeds_Dataset.xlsx"
-OUT_DIR = "EDA_graphs"
+# =========================
+# Общие настройки
+# =========================
+os.makedirs("lab2_plots", exist_ok=True)
+plt.rcParams["figure.figsize"] = (10, 6)
+plt.rcParams["savefig.dpi"] = 300
+plt.rcParams["figure.dpi"] = 300
+sns.set_style("whitegrid")
 
-# -----------------------
-# Вспомогательные функции
-# -----------------------
-def ensure_dirs():
-    """Создает необходимые директории для сохранения графиков."""
-    for i in range(1, 5):
-        os.makedirs(os.path.join(OUT_DIR, f"Task{i}"), exist_ok=True)
+print("=== ЛАБОРАТОРНАЯ РАБОТА 2. ОСНОВНЫЕ ПОНЯТИЯ ML ===\n")
 
-def save_and_close(figpath):
-    """Сохраняет график и закрывает figure."""
+# =============================================================================
+# ЗАДАНИЕ 1. ПОДГОТОВКА ДАТАСЕТА
+# =============================================================================
+print("ЗАДАНИЕ 1. ПОДГОТОВКА ДАТАСЕТА")
+print("=" * 50)
+
+def load_and_prepare_data():
+    df = pd.read_excel("Pumpkin_Seeds_Dataset.xlsx")
+
+    # 1) Проверка дат (в этом датасете дат нет, но выполним проверку)
+    date_cols = []
+    for c in df.columns:
+        try:
+            parsed = pd.to_datetime(df[c], errors="raise", infer_datetime_format=True)
+            # если парсится без ошибок и тип не числовой — считаем датой
+            if not np.issubdtype(df[c].dtype, np.number):
+                date_cols.append(c)
+        except Exception:
+            pass
+    print(f"Датовые столбцы обнаружены: {date_cols if date_cols else 'нет'}")
+
+    # 2) Пропуски → средними по столбцу
+    na_before = df.isna().sum().sum()
+    for col in df.select_dtypes(include=[np.number]).columns:
+        if df[col].isna().any():
+            df[col] = df[col].fillna(df[col].mean())
+    na_after = df.isna().sum().sum()
+    print(f"Пропусков до/после: {na_before} → {na_after}")
+
+    # 3) Кодирование категориальных признаков
+    #    - Порядковые (если появятся) → LabelEncoder (здесь таких нет)
+    #    - Номинальные (object) → get_dummies (в нашем датасете это 'Class')
+    cat_cols = df.select_dtypes(include=["object"]).columns.tolist()
+    if cat_cols:
+        print(f"Категориальные (номинальные) признаки: {cat_cols}")
+        df = pd.get_dummies(df, columns=cat_cols, drop_first=False)  # строго по заданию
+    else:
+        print("Категориальных признаков нет.")
+
+    print(f"Размерность после подготовки: {df.shape}")
+    return df
+
+df = load_and_prepare_data()
+
+# =============================================================================
+# ЗАДАНИЕ 2. РЕГРЕССИЯ
+# =============================================================================
+print("\n\nЗАДАНИЕ 2. РЕГРЕССИЯ")
+print("=" * 50)
+
+def regression_analysis(df):
+    target = "Solidity"
+    if target not in df.columns:
+        raise ValueError("В данных нет столбца 'Solidity'")
+
+    X = df.drop(columns=[target])
+    Y = df[target].astype(float)
+
+    # Обучение линейной регрессии на всём датасете (строго по заданию)
+    lr = LinearRegression()
+    lr.fit(X, Y)
+    pred = lr.predict(X)
+
+    errors = np.abs(pred - Y)
+    mean_err = float(np.mean(errors))
+    median_err = float(np.median(errors))
+
+    print(f"Средняя арифметическая ошибка: {mean_err:.6f}")
+    print(f"Медианная ошибка:            {median_err:.6f}")
+    diff_ratio = abs(mean_err - median_err) / max(1e-12, mean_err)
+    print(f"Относительное отличие (|mean - median| / mean): {diff_ratio:.2%}")
+
+    # Гистограмма ошибок (с отметками среднего и медианы), + лог-масштаб при необходимости
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+    axes[0].hist(errors, bins=30, edgecolor="black", alpha=0.8)
+    axes[0].axvline(mean_err, color="red", linestyle="--", label=f"mean={mean_err:.6f}")
+    axes[0].axvline(median_err, color="green", linestyle="--", label=f"median={median_err:.6f}")
+    axes[0].set_title("Распределение ошибок |pred - Y|")
+    axes[0].set_xlabel("Абсолютная ошибка")
+    axes[0].set_ylabel("Частота")
+    axes[0].legend()
+
+    axes[1].hist(errors, bins=30, edgecolor="black", alpha=0.8, log=True)
+    axes[1].axvline(mean_err, color="red", linestyle="--")
+    axes[1].axvline(median_err, color="green", linestyle="--")
+    axes[1].set_title("Распределение ошибок (лог. шкала)")
+    axes[1].set_xlabel("Абсолютная ошибка")
+
     plt.tight_layout()
-    plt.savefig(figpath)
+    plt.savefig("lab2_plots/regression_errors.png", bbox_inches="tight")
     plt.close()
 
-def simple_hist_peaks(values, bins=80, rel_factor=1.5):
-    """Надёжная простая детекция пиков по гистограмме (без scipy)."""
-    vals = np.asarray(values)
-    vals = vals[~np.isnan(vals)]
-    if len(vals) == 0:
-        return []
-    counts, edges = np.histogram(vals, bins=bins)
-    if len(counts) < 3:
-        return []
-    mean_count = counts.mean()
-    peaks_idx = []
-    for i in range(1, len(counts) - 1):
-        if counts[i] > counts[i-1] and counts[i] > counts[i+1] and counts[i] > mean_count * rel_factor:
-            peaks_idx.append(i)
-    centers = [ (edges[i] + edges[i+1]) / 2.0 for i in peaks_idx ]
-    return centers
+    # Как изменится средняя ошибка, если удалить верхние 5–10% по Y (Solidity)
+    p95 = np.percentile(Y, 95)
+    p90 = np.percentile(Y, 90)
 
-def scipy_hist_peaks(values, bins=80, height_factor=1.2, distance=2):
-    """Попытка более надежного поиска пиков через scipy.signal.find_peaks.
-       Возвращает центры бинов, где найдены пики."""
-    try:
-        from scipy.signal import find_peaks
-    except Exception:
-        return None
-    vals = np.asarray(values)
-    vals = vals[~np.isnan(vals)]
-    if len(vals) == 0:
-        return []
-    counts, edges = np.histogram(vals, bins=bins)
-    if len(counts) < 3:
-        return []
-    height = counts.mean() * height_factor
-    peaks, props = find_peaks(counts, height=height, distance=distance)
-    centers = [ (edges[i] + edges[i+1]) / 2.0 for i in peaks ]
-    return centers
+    mask_95 = Y <= p95
+    mask_90 = Y <= p90
 
-# -----------------------
-# Основная программа
-# -----------------------
-def main():
-    ensure_dirs()
-    # Чтение датасета
-    if not os.path.exists(DATA_FILE):
-        print(f"Файл {DATA_FILE} не найден в текущей директории ({os.getcwd()}). Поместите файл и запустите снова.")
-        sys.exit(1)
+    lr_95 = LinearRegression().fit(X[mask_95], Y[mask_95])
+    err_95 = np.abs(lr_95.predict(X[mask_95]) - Y[mask_95]).mean()
 
-    try:
-        df = pd.read_excel(DATA_FILE)
-    except Exception as e:
-        print("Ошибка чтения Excel:", e)
-        print("Установите openpyxl, если требуется: pip install openpyxl")
-        sys.exit(1)
+    lr_90 = LinearRegression().fit(X[mask_90], Y[mask_90])
+    err_90 = np.abs(lr_90.predict(X[mask_90]) - Y[mask_90]).mean()
 
-    # --- Обнаружение дат: пробуем только если имя колонки предполагает дату, чтобы избежать предупреждений
-    date_cols = []
-    for col in df.columns:
-        name = str(col).lower()
-        if "date" in name or "time" in name:
-            parsed = pd.to_datetime(df[col], errors='coerce')
-            if parsed.notna().sum() / max(1, len(df)) > 0.8:
-                df[col] = parsed
-                date_cols.append(col)
-    if date_cols:
-        print("Распознаны и преобразованы в даты столбцы:", date_cols)
-    else:
-        print("Дат в датасете не обнаружено или их нет по именам колонок — пропускаю парсинг.")
+    print("\nВлияние удаления больших значений Y (Solidity):")
+    print(f"   Базовая средняя ошибка:         {mean_err:.6f}")
+    print(f"   После удаления top 5% по Y:     {err_95:.6f}  (изменение {(err_95-mean_err)/mean_err*100:.2f}%)")
+    print(f"   После удаления top 10% по Y:    {err_90:.6f}  (изменение {(err_90-mean_err)/mean_err*100:.2f}%)")
+    print("Комментарий: удалять крайние по Y уместно, если это артефакты/аномалии;\n"
+          "неуместно — если они отражают реальные, пусть и редкие, случаи.")
 
-    # Создание бинарной целевой переменной
-    if "Solidity" not in df.columns:
-        print("Ошибка: колонка 'Solidity' не найдена в датасете. Проверьте файл.")
-        sys.exit(1)
-    df["Target"] = (df["Solidity"] <= 0.9903).astype(int)
+    return X, Y
 
-    # Вывод распределения целевой переменной один раз (без дублирования)
-    print("\nРаспределение целевой переменной (одиночный вывод):")
-    print(df["Target"].value_counts())
+X_reg, Y_reg = regression_analysis(df)
 
-    # Список числовых признаков
-    feat = [c for c in df.columns if c not in ("Class","Target")]
-    numeric_feats = [c for c in feat if pd.api.types.is_numeric_dtype(df[c])]
-    print("\nВыбранные числовые признаки:", numeric_feats)
+# =============================================================================
+# ЗАДАНИЕ 2. КЛАССИФИКАЦИЯ
+# =============================================================================
+print("\n\nЗАДАНИЕ 2. КЛАССИФИКАЦИЯ")
+print("=" * 50)
 
-    # ЗАДАЧА 1: Гистограммы для всех числовых признаков
-    print("\n=== Задача 1: гистограммы ===")
-    for col in numeric_feats:
-        plt.figure(figsize=(6,4))
-        sns.histplot(data=df, x=col, hue="Target", stat="probability", common_norm=False,
-                     bins=30, alpha=0.6, element='step')
-        plt.title(f"Гистограмма: {col} по целевой переменной")
-        p = os.path.join(OUT_DIR, "Task1", f"hist_{col}.png")
-        save_and_close(p)
-        print("Сохранено", p)
+def classification_analysis(df):
+    threshold = 0.9903
+    Yc = (df["Solidity"] <= threshold).astype(int)
+    # Исключаем столбец, по которому строили Yc (Solidity)
+    Xc = df.drop(columns=["Solidity"])
 
-    # ЗАДАЧА 2: Детекция многомодальности (пробуем scipy метод сначала, затем простой)
-    print("\n=== Задача 2: детекция многомодальности ===")
-    multimodal = {}
-    for col in numeric_feats:
-        # пробуем scipy вариант
-        centers = scipy_hist_peaks(df[col].values, bins=80, height_factor=1.3, distance=2)
-        if centers is None:
-            centers = simple_hist_peaks(df[col].values, bins=80, rel_factor=1.4)
-        if len(centers) > 1:
-            multimodal[col] = centers
+    # Логистическая регрессия (по заданию без разделения на train/test)
+    scaler = StandardScaler()
+    Xc_scaled = scaler.fit_transform(Xc)
 
-    if multimodal:
-        print("Обнаружены многомодальные признаки и приблизительные центры пиков:")
-        for k,v in multimodal.items():
-            print(f" - {k}: пики ~ {np.round(v, 3)}")
-    else:
-        print("Не обнаружено сильно многомодальных признаков по выбранным критериям.")
+    log_reg = LogisticRegression(max_iter=1000, random_state=42)
+    log_reg.fit(Xc_scaled, Yc)
+    y_pred = log_reg.predict(Xc_scaled)
 
-    for col, centers in multimodal.items():
-        plt.figure(figsize=(6,4))
-        sns.histplot(data=df, x=col, hue="Target", stat="probability", common_norm=False, bins=40, alpha=0.6)
-        plt.title(f"Многомодальная гистограмма: {col}")
-        save_and_close(os.path.join(OUT_DIR, "Task2", f"hist_multimodal_{col}.png"))
+    cm = confusion_matrix(Yc, y_pred)
+    tn, fp, fn, tp = cm.ravel()
 
-        plt.figure(figsize=(6,4))
-        sns.violinplot(x="Target", y=col, data=df, inner="quartile")
-        plt.title(f"Violin-plot: {col} по целевой переменной")
-        save_and_close(os.path.join(OUT_DIR, "Task2", f"violin_{col}.png"))
-        print("Сохранены графики многомодальности для", col)
+    print("Матрица ошибок (confusion_matrix):")
+    print(cm)
+    print("\nПояснения:")
+    print("  TN — истинный 0, предсказан 0")
+    print("  FP — истинный 0, предсказан 1 (ошибка 1-го рода)")
+    print("  FN — истинный 1, предсказан 0 (ошибка 2-го рода)")
+    print("  TP — истинный 1, предсказан 1")
 
-    # ЗАДАЧА 3: Проверка дискретной компоненты
-    print("\n=== Задача 3: проверка дискретной компоненты ===")
-    discrete_info = {}
-    n = len(df)
-    for col in numeric_feats:
-        n_unique = df[col].nunique()
-        ratio = n_unique / n
-        flagged = (n_unique < 50) or (ratio < 0.05)
-        discrete_info[col] = {"unique": n_unique, "ratio": ratio, "flagged": flagged}
-        print(f"{col}: уникальных={n_unique}, отношение={ratio:.3f}, помечен_как_дискретный={flagged}")
+    # Сохраним картинку
+    plt.figure(figsize=(6,5))
+    sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
+                xticklabels=["Предсказан 0","Предсказан 1"],
+                yticklabels=["Истинный 0","Истинный 1"])
+    plt.title("Матрица ошибок — LogisticRegression")
+    plt.tight_layout()
+    plt.savefig("lab2_plots/confusion_matrix.png", bbox_inches="tight")
+    plt.close()
 
-        # гистограмма высокого разрешения для визуализации дискретных пиков
-        plt.figure(figsize=(6,4))
-        sns.histplot(df[col].dropna(), bins=80, kde=False, color="skyblue")
-        plt.title(f"Проверка дискретности: {col} (уникальных={n_unique})")
-        save_and_close(os.path.join(OUT_DIR, "Task3", f"discrete_{col}.png"))
+    return Xc_scaled, Yc, log_reg
 
-    discretely_flagged = [k for k,v in discrete_info.items() if v["flagged"]]
-    print("Признаки, помеченные как дискретные по правилу:", discretely_flagged)
+Xc_scaled, Yc, log_reg = classification_analysis(df)
 
-    # ЗАДАЧА 4: Другие графики + улучшенные корреляции
-    print("\n=== Задача 4: расширенные визуализации и корреляции ===")
-    # круговая диаграмма (используем pandas plot чтобы избежать предупреждения палитры seaborn)
-    p = os.path.join(OUT_DIR, "Task4", "pie_target.png")
-    df["Target"].value_counts().plot.pie(autopct='%1.1f%%', figsize=(4,4), title="Распределение целевой переменной")
-    plt.ylabel("")
-    save_and_close(p)
-    print("Сохранено", p)
+# =============================================================================
+# ЗАДАНИЕ 3. DECISION FUNCTION
+# =============================================================================
+print("\n\nЗАДАНИЕ 3. DECISION FUNCTION")
+print("=" * 50)
 
-    # столбчатая диаграмма через pandas чтобы избежать предупреждения палитры seaborn
-    p = os.path.join(OUT_DIR, "Task4", "bar_target.png")
-    df["Target"].value_counts().sort_index().plot(kind="bar")
-    plt.title("Количество целевой переменной")
-    save_and_close(p)
-    print("Сохранено", p)
+def decision_function_analysis(log_reg, Xc_scaled, Yc):
+    y_proba = log_reg.predict_proba(Xc_scaled)  # (N, 2): [P(class 0), P(class 1)]
+    print("Первые 2 строки predict_proba (P0, P1):")
+    print(y_proba[:2], "\n(Сумма в строке = 1.0)")
 
-    # boxplots
-    for col in ["Area","Perimeter"]:
-        if col in df.columns:
-            plt.figure(figsize=(5,4))
-            sns.boxplot(x="Target", y=col, data=df)
-            plt.title(f"Boxplot {col} по целевой переменной")
-            p = os.path.join(OUT_DIR, "Task4", f"box_{col}.png")
-            save_and_close(p)
-            print("Сохранено", p)
+    # Задаём цены ошибок (пример, как в твоём коде)
+    cost_fp = 10  # ошибка 1-го рода
+    cost_fn = 15  # ошибка 2-го рода
 
-    # примеры scatter-plot
-    if {"Area","Perimeter"}.issubset(df.columns):
-        plt.figure(figsize=(6,4))
-        sns.scatterplot(x="Area", y="Perimeter", hue="Target", data=df, alpha=0.6)
-        p = os.path.join(OUT_DIR, "Task4", "scatter_area_perimeter.png")
-        save_and_close(p)
-        print("Сохранено", p)
+    # Базовый порог 0.5
+    y_pred_base = (y_proba[:,1] > 0.5).astype(int)
+    tn, fp, fn, tp = confusion_matrix(Yc, y_pred_base).ravel()
+    total_cost_base = fp * cost_fp + fn * cost_fn
+    print(f"\nБазовый порог 0.5: убытки = {total_cost_base}")
 
-    if {"Compactness","Solidity"}.issubset(df.columns):
-        plt.figure(figsize=(6,4))
-        sns.scatterplot(x="Compactness", y="Solidity", hue="Target", data=df, alpha=0.6)
-        p = os.path.join(OUT_DIR, "Task4", "scatter_compactness_solidity.png")
-        save_and_close(p)
-        print("Сохранено", p)
+    # Поиск оптимального порога перебором
+    thresholds = np.linspace(0.1, 0.9, 100)
+    costs = []
+    for thr in thresholds:
+        y_tmp = (y_proba[:,1] > thr).astype(int)
+        tn_t, fp_t, fn_t, tp_t = confusion_matrix(Yc, y_tmp).ravel()
+        costs.append(fp_t * cost_fp + fn_t * cost_fn)
+    costs = np.array(costs)
+    best_idx = int(np.argmin(costs))
+    thr_grid = float(thresholds[best_idx])
+    min_cost = int(costs[best_idx])
 
-    # аннотированная матрица корреляций
-    corr = df.corr(numeric_only=True)
-    plt.figure(figsize=(12,10))
-    sns.heatmap(corr, annot=True, fmt=".2f", cmap="coolwarm", center=0)
-    p = os.path.join(OUT_DIR, "Task4", "heatmap_annotated.png")
-    save_and_close(p)
-    print("Сохранено", p)
+    # Порог по формуле
+    thr_formula = cost_fp / (cost_fp + cost_fn)
 
-    # маскированная heatmap (нижний треугольник) - аккуратный вид
-    mask = np.triu(np.ones_like(corr, dtype=bool))
-    plt.figure(figsize=(12,10))
-    sns.heatmap(corr, mask=mask, annot=True, fmt=".2f", cmap="vlag", center=0)
-    p = os.path.join(OUT_DIR, "Task4", "heatmap_masked.png")
-    save_and_close(p)
-    print("Сохранено", p)
+    print(f"Оптимальный порог (перебор): {thr_grid:.4f}, убытки: {min_cost}")
+    print(f"Порог по формуле:           {thr_formula:.4f}")
 
-    # clustermap (опционально; требует scipy)
-    try:
-        import scipy  # просто для проверки
-        cg = sns.clustermap(corr, annot=True, fmt=".2f", cmap="coolwarm", center=0)
-        cg.fig.suptitle("Clustermap корреляций", y=1.02)
-        p = os.path.join(OUT_DIR, "Task4", "clustermap.png")
-        cg.savefig(p)
-        plt.close()
-        print("Сохранено", p)
-    except Exception as e:
-        print("Clustermap пропущен (scipy может отсутствовать):", e)
+    # График убытков от порога
+    plt.figure(figsize=(8,5))
+    plt.plot(thresholds, costs, label="Суммарные убытки")
+    plt.axvline(0.5, color="green", linestyle="--", label="Базовый порог 0.5")
+    plt.axvline(thr_grid, color="red", linestyle="--", label=f"Оптимум (перебор) {thr_grid:.3f}")
+    plt.axvline(thr_formula, color="orange", linestyle="--", label=f"Формула {thr_formula:.3f}")
+    plt.xlabel("Порог вероятности класса 1")
+    plt.ylabel("Убытки")
+    plt.title("Decision function — убытки vs порог")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig("lab2_plots/decision_function.png", bbox_inches="tight")
+    plt.close()
 
-    # столбчатая диаграмма корреляции с целевой переменной
-    if "Target" in corr.columns:
-        corr_target = corr["Target"].drop("Target").sort_values(ascending=False)
-        plt.figure(figsize=(6,4))
-        sns.barplot(x=corr_target.values, y=corr_target.index)
-        plt.title("Корреляция с целевой переменной (Пирсон)")
-        p = os.path.join(OUT_DIR, "Task4", "corr_with_target.png")
-        save_and_close(p)
-        print("Сохранено", p)
-        print("\nТоп корреляций с целевой переменной (по Пирсону):")
-        print(corr_target.round(3))
+    return thr_grid, min_cost, thr_formula
 
-    # pairplot для выбранных признаков (try/except для сохранения)
-    sel = [c for c in ["Area","Perimeter","Solidity","Equiv_Diameter"] if c in df.columns]
-    if len(sel) >= 2:
-        try:
-            g = sns.pairplot(df[sel + ["Target"]], hue="Target", corner=True)
-            p = os.path.join(OUT_DIR, "Task4", "pairplot_selected.png")
-            g.savefig(p)
-            plt.close()
-            print("Сохранено", p)
-        except Exception as e:
-            print("Pairplot пропущен/сохранение не удалось:", e)
+thr_grid, min_cost, thr_formula = decision_function_analysis(log_reg, Xc_scaled, Yc)
 
-    # KDE: используем fill вместо shade
-    if "Aspect_Ration" in df.columns:
-        plt.figure(figsize=(6,4))
-        sns.kdeplot(df[df["Target"]==0]["Aspect_Ration"], fill=True, label="Target=0")
-        sns.kdeplot(df[df["Target"]==1]["Aspect_Ration"], fill=True, label="Target=1")
-        plt.title("KDE Aspect_Ration по целевой переменной")
-        plt.legend()
-        p = os.path.join(OUT_DIR, "Task4", "kde_aspect_ratio.png")
-        save_and_close(p)
-        print("Сохранено", p)
+# =============================================================================
+# ЗАДАНИЕ 4. ПЕРЕОБУЧЕНИЕ И КРОСС-ВАЛИДАЦИЯ
+# =============================================================================
+print("\n\nЗАДАНИЕ 4. ПЕРЕОБУЧЕНИЕ И КРОСС-ВАЛИДАЦИЯ")
+print("=" * 50)
 
-    # violin для Solidity
-    if "Solidity" in df.columns:
-        plt.figure(figsize=(6,4))
-        sns.violinplot(x="Target", y="Solidity", data=df, inner="quartile")
-        plt.title("Violin Solidity по целевой переменной")
-        p = os.path.join(OUT_DIR, "Task4", "violin_solidity.png")
-        save_and_close(p)
-        print("Сохранено", p)
+def overfitting_and_cv(Xc_scaled, Yc):
+    X_train, X_test, y_train, y_test = train_test_split(
+        Xc_scaled, Yc, test_size=0.3, random_state=42, stratify=Yc
+    )
 
-    # Дополнительная статистика: point-biserial и взаимная информация если библиотеки доступны
-    pb_results = None
-    mi_results = None
-    try:
-        from scipy.stats import pointbiserialr
-        pb_results = {}
-        for col in numeric_feats:
-            try:
-                r, pval = pointbiserialr(df["Target"], df[col])
-                pb_results[col] = (r, pval)
-            except Exception:
-                pb_results[col] = (np.nan, np.nan)
-        print("\nPoint-biserial корреляции (признак: r, p):")
-        for k,v in sorted(pb_results.items(), key=lambda x: abs(x[1][0]) if not np.isnan(x[1][0]) else 0, reverse=True)[:10]:
-            print(f" - {k}: r={v[0]:.3f}, p={v[1]:.3g}")
-    except Exception as e:
-        print("\nPoint-biserial пропущен (scipy не доступен):", e)
+    # 1) DecisionTreeClassifier
+    dt = DecisionTreeClassifier(random_state=42)
+    dt.fit(X_train, y_train)
+    dt_train_acc = accuracy_score(y_train, dt.predict(X_train))
+    dt_test_acc  = accuracy_score(y_test,  dt.predict(X_test))
 
-    try:
-        from sklearn.feature_selection import mutual_info_classif
-        X = df[numeric_feats].fillna(0)
-        y = df["Target"]
-        mi = mutual_info_classif(X, y, discrete_features=False, random_state=0)
-        mi_results = pd.Series(mi, index=numeric_feats).sort_values(ascending=False)
-        print("\nТоп признаки по взаимной информации:")
-        print(mi_results.head(10).round(4))
-    except Exception as e:
-        print("\nВзаимная информация пропущена (scikit-learn может отсутствовать):", e)
+    print("DecisionTreeClassifier:")
+    print(f"  Train accuracy: {dt_train_acc:.4f}")
+    print(f"  Test  accuracy: {dt_test_acc:.4f}")
 
-    # Генерация краткого Markdown отчета
-    report = []
-    report.append("# EDA Report (автоматически сгенерирован)\n\n")
-    report.append(f"**Датасет**: {DATA_FILE}\n\n")
-    report.append("## Основная информация\n\n")
-    report.append(f"- Образцы: {len(df)}\n")
-    report.append(f"- Числовые признаки: {', '.join(numeric_feats)}\n\n")
-    report.append("## Распределение целевой переменной\n\n")
-    vc = df["Target"].value_counts().to_dict()
-    report.append(f"- Target=0: {vc.get(0,0)}\n")
-    report.append(f"- Target=1: {vc.get(1,0)}\n\n")
+    # 2) LogisticRegression
+    lr = LogisticRegression(max_iter=1000, random_state=42)
+    lr.fit(X_train, y_train)
+    lr_train_acc = accuracy_score(y_train, lr.predict(X_train))
+    lr_test_acc  = accuracy_score(y_test,  lr.predict(X_test))
 
-    report.append("## Топ корреляций Пирсона с целевой переменной (отсортировано)\n\n")
-    if "Target" in corr.columns:
-        for feat_name, val in corr_target.abs().sort_values(ascending=False).items():
-            report.append(f"- {feat_name}: corr={corr_target[feat_name]:.3f}\n")
-    report.append("\n## Многомодальные признаки (приблизительные пики)\n\n")
-    if multimodal:
-        for k,v in multimodal.items():
-            report.append(f"- {k}: пики ~ {np.round(v,3)}\n")
-    else:
-        report.append("- не обнаружено\n")
+    print("\nLogisticRegression:")
+    print(f"  Train accuracy: {lr_train_acc:.4f}")
+    print(f"  Test  accuracy: {lr_test_acc:.4f}")
 
-    report.append("\n## Дискретные признаки (помеченные)\n\n")
-    for k,v in discrete_info.items():
-        if v["flagged"]:
-            report.append(f"- {k}: уникальных={v['unique']}, отношение={v['ratio']:.3f}\n")
+    # 3) Кривые пере/недообучения:
+    #    дерево: меняем min_samples_leaf
+    #    логистическая: меняем C (свяжем со шкалой листьев для единого графика)
+    leaf_sizes = np.arange(1, 51)
+    dt_train_scores, dt_test_scores = [], []
+    lr_train_scores, lr_test_scores = [], []
 
-    report.append("\n## Дополнительные замечания\n\n")
-    report.append(dedent("""\
-        - Используйте коэффициенты Пирсона-Биссериала и взаимную информацию (если рассчитаны выше), чтобы получить альтернативную оценку значимости признаков для бинарной цели.
-        - Низкие значения корреляций для некоторых признаков объясняются тем, что коэффициент Пирсона отражает только линейную зависимость, а Target — бинарный. Поэтому визуальные методы (boxplot, гистограммы) остаются важными.
-        - Рассмотрите возможность удаления или объединения сильно коррелированных признаков (Area, Perimeter, Convex_Area), чтобы избежать мультиколлинеарности в модели.
-    """))
+    for leaf in leaf_sizes:
+        dt_temp = DecisionTreeClassifier(min_samples_leaf=leaf, random_state=42)
+        dt_temp.fit(X_train, y_train)
+        dt_train_scores.append(accuracy_score(y_train, dt_temp.predict(X_train)))
+        dt_test_scores.append(accuracy_score(y_test,  dt_temp.predict(X_test)))
 
-    out_report = os.path.join(OUT_DIR, "EDA_report.md")
-    with open(out_report, "w", encoding="utf-8") as f:
-        f.writelines(report)
-    print("\nОтчет сохранен в", out_report)
-    print("\n=== Все готово. Проверьте изображения в", OUT_DIR)
+        # Для логистической регрессии привязываем силу регуляризации к оси leaf
+        C_val = 1.0 / (0.1 * leaf)   # чем больше leaf, тем сильнее регуляризация (меньше C)
+        lr_temp = LogisticRegression(C=C_val, max_iter=1000, random_state=42)
+        lr_temp.fit(X_train, y_train)
+        lr_train_scores.append(accuracy_score(y_train, lr_temp.predict(X_train)))
+        lr_test_scores.append(accuracy_score(y_test,  lr_temp.predict(X_test)))
 
-if __name__ == "__main__":
-    main()
+    # Лучший leaf по тестовой точности
+    best_idx = int(np.argmax(dt_test_scores))
+    best_leaf = int(leaf_sizes[best_idx])
+
+    plt.figure(figsize=(10,6))
+    plt.plot(leaf_sizes, dt_train_scores, label="DT Train", linewidth=2)
+    plt.plot(leaf_sizes, dt_test_scores,  label="DT Test", linewidth=2)
+    plt.plot(leaf_sizes, lr_train_scores, label="LR Train", linestyle="--")
+    plt.plot(leaf_sizes, lr_test_scores,  label="LR Test",  linestyle="--")
+    plt.axvline(best_leaf, color="green", linestyle=":", label=f"Лучший leaf={best_leaf}")
+    plt.xlabel("min_samples_leaf (DT) /  ~ 1/(0.1*C) (LR)")
+    plt.ylabel("Accuracy")
+    plt.title("Пере/недообучение: DT vs LR")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig("lab2_plots/overfitting_curves.png", bbox_inches="tight")
+    plt.close()
+
+    print(f"\nЛучший min_samples_leaf для дерева по Test accuracy: {best_leaf}")
+
+overfitting_and_cv(Xc_scaled, Yc)
+
+print("\nВсе графики сохранены в папку: lab2_plots/")
+print("Готово ✅")
